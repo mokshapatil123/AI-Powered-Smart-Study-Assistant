@@ -1,4 +1,16 @@
-# Deployment: Vercel (frontend) + Render (backend)
+# Deployment Options
+
+## Option A: All-in-one on Vercel (Frontend + FastAPI Backend)
+
+This repository includes [api/index.py](api/index.py), [requirements.txt](requirements.txt), and [vercel.json](vercel.json) so both the Vite frontend and FastAPI backend can deploy together on Vercel:
+
+1. Import this GitHub repository in Vercel (or run `vercel --prod`).
+2. Add `GEMINI_API_KEY` (and optional `GEMINI_MODEL=gemini-3.5-flash`) in Vercel **Environment Variables** — leave `VITE_API_URL` unset so the frontend calls `/api/*` on the same domain.
+3. Deploy and verify `https://<your-app>.vercel.app/api/health` returns `{"status":"ok"}`.
+
+---
+
+## Option B: Vercel (frontend) + Render (backend)
 
 Deploy the **backend first** so you have its URL for the frontend.
 
