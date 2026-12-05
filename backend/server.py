@@ -22,9 +22,14 @@ from youtube_transcript_api import (
 )
 
 load_dotenv()
+
+# Comma-separated list of deployed frontend URLs, e.g. https://studymate.vercel.app
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
 app = FastAPI(title="StudyMate AI API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
