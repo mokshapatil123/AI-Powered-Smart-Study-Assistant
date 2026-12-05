@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # StudyMate AI
 
 A hackathon-ready starter project for an AI-powered study assistant.
@@ -92,3 +93,7 @@ Backend health check: http://127.0.0.1:8000/api/health
 4. Add README screenshots and architecture diagram.
 5. Push source code to GitHub.
 6. Deploy frontend to Vercel and backend to Render (set environment variables there).
+=======
+# AI-Powered-Smart-Study-Assistant
+This repo for AI-Powered smart study assistance project.
+>>>>>>> fa2896a18ab7a36c3d7257a842c01fd7a08a2f68
