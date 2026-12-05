@@ -7,7 +7,9 @@ import {
   Trash2, PlayCircle, PanelLeftClose
 } from "lucide-react";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+import { isValidYouTubeInput, notesToContext } from "./utils.js";
+
+const API_URL = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 const sampleNotes = {
   title: "Eigenvalues and Eigenvectors",
@@ -57,19 +59,34 @@ function App() {
   const [selectedAnswer, setSelectedAnswer] = useState(null);
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [quizScore, setQuizScore] = useState(0);
+  const [quizFinished, setQuizFinished] = useState(false);
+  const [isDemoNotes, setIsDemoNotes] = useState(true);
   const [messages, setMessages] = useState([
     { role: "assistant", text: "Hi! I'm your StudyMate AI assistant. Ask me anything about your study material. Try: “Explain eigenvalues in simple English.”" }
   ]);
   const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
   const [busy, setBusy] = useState(false);
- const [notice, setNotice] = useState("Ready! Upload your study material to generate AI notes, flashcards and quizzes.");
+  const [notice, setNotice] = useState("Ready! Upload your study material to generate AI notes, flashcards and quizzes.");
   const fileInput = useRef(null);
-  const currentQuestion = quizQuestions[questionIndex % quizQuestions.length];
-  const progress = useMemo(() => ((questionIndex + 1) / 10) * 100, [questionIndex]);
+  const noticeTimer = useRef(null);
+  const totalQuestions = quizQuestions.length || 1;
+  const currentQuestion = quizQuestions[questionIndex % totalQuestions];
+  const progress = useMemo(() => ((questionIndex + 1) / totalQuestions) * 100, [questionIndex, totalQuestions]);
 
   function showNotice(text) {
     setNotice(text);
-    window.setTimeout(() => setNotice(""), 5500);
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 6500);
+  }
+
+  async function readErrorDetail(res, fallback) {
+    const data = await res.json().catch(() => ({}));
+    if (typeof data.detail === "string" && data.detail.trim()) return data.detail;
+    if (Array.isArray(data.detail) && data.detail.length) {
+      return data.detail.map(item => item.msg || JSON.stringify(item)).join("; ");
+    }
+    return fallback;
   }
 
   async function generateFromText(text, name = "Study material") {
@@ -82,38 +99,54 @@ function App() {
     setMaterialName(name);
     setBusy(true);
     try {
-      const response = await fetch(`${API_URL}/api/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean, source_name: name })
-      });
-      if (!response.ok) throw new Error("Backend not available");
+      let response;
+      try {
+        response = await fetch(`${API_URL}/api/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: clean, source_name: name })
+        });
+      } catch {
+        throw new Error(`Can't reach the backend at ${API_URL}. Showing preview mode.`);
+      }
+      if (!response.ok) {
+        const detail = await readErrorDetail(response, "Could not generate AI study materials.");
+        throw new Error(detail);
+      }
       const data = await response.json();
-      if (data.notes) setNotes(data.notes);
-      if (data.flashcards?.length) setCards(data.flashcards.map(c => [c.question, c.answer]));
+      if (data.notes?.sections?.length) {
+        setNotes(data.notes);
+        setIsDemoNotes(false);
+      }
+      if (data.flashcards?.length) {
+        setCards(data.flashcards.map(c => [c.question, c.answer]));
+        setCardIndex(0);
+        setShowAnswer(false);
+      }
       if (data.quiz?.length) {
-  setQuizQuestions(data.quiz.map(q => ({
-    q: q.question,
-    options: q.options,
-    answer: q.answer_index,
-    why: q.explanation
-  })));
-
-  setQuestionIndex(0);
-  setQuizScore(0);
-  setSelectedAnswer(null);
-  setQuizSubmitted(false);
-}
+        setQuizQuestions(data.quiz.map(q => ({
+          q: q.question,
+          options: q.options,
+          answer: q.answer_index,
+          why: q.explanation
+        })));
+        setQuestionIndex(0);
+        setQuizScore(0);
+        setSelectedAnswer(null);
+        setQuizSubmitted(false);
+        setQuizFinished(false);
+      }
       showNotice("Study materials generated from your content!");
-    } catch {
+    } catch (err) {
+      setIsDemoNotes(true);
       setNotes({
         title: name,
         sections: [
           { heading: "Your study material is ready", body: clean.slice(0, 850) + (clean.length > 850 ? "…" : "") },
-          { heading: "Next step", body: "Connect the FastAPI backend and add your Gemini API key to generate structured AI notes, flashcards and quizzes." }
+          { heading: "Next step", body: err.message || "Connect the FastAPI backend and add your Gemini API key to generate structured AI notes, flashcards and quizzes." }
         ]
       });
-      showNotice("Showing your uploaded/pasted content in demo mode. Start the backend and configure Gemini for AI generation.");
+      showNotice(err.message || "Showing your content in demo mode. Start the backend and configure Gemini for AI generation.");
     } finally {
       setBusy(false);
       setScreen("notes");
@@ -122,7 +155,7 @@ function App() {
 
   async function processYouTube() {
     if (!youtubeUrl.trim()) return showNotice("Paste a YouTube lecture URL first.");
-    if (!/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(youtubeUrl.trim())) {
+    if (!isValidYouTubeInput(youtubeUrl)) {
       return showNotice("That doesn't look like a valid YouTube URL. Please check the link.");
     }
     setBusy(true);
@@ -130,14 +163,18 @@ function App() {
       let res;
       try {
         res = await fetch(`${API_URL}/api/youtube/transcript`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: youtubeUrl.trim() })
         });
       } catch {
         throw new Error(`Can't reach the backend at ${API_URL}. Start it with: cd backend && uvicorn server:app --reload --port 8000`);
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Could not fetch the transcript for this video.");
+      if (!res.ok) {
+        const detail = await readErrorDetail(res, "Could not fetch the transcript for this video.");
+        throw new Error(detail);
+      }
+      const data = await res.json();
       await generateFromText(data.transcript, data.title || "YouTube lecture");
     } catch (err) {
       setBusy(false);
@@ -150,6 +187,7 @@ function App() {
     const allowed = [".pdf", ".ppt", ".pptx", ".docx", ".txt"];
     const ext = "." + file.name.split(".").pop().toLowerCase();
     if (!allowed.includes(ext)) return showNotice("Supported formats: PDF, PPT, PPTX, DOCX and TXT.");
+    if (file.size > 15 * 1024 * 1024) return showNotice("File is larger than 15 MB.");
     setSelectedFile(file);
     setMaterialName(file.name);
     // Browser can read plain text directly. Office/PDF extraction is handled by the backend.
@@ -163,58 +201,72 @@ function App() {
     showNotice(`${file.name} selected. Click Generate Study Material to process it.`);
   }
 
-  
-async function processFile() {
-  if (!selectedFile) {
-    return showNotice("Choose a document first.");
+  async function processFile() {
+    if (!selectedFile) {
+      return showNotice("Choose a document first.");
+    }
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", selectedFile);
+
+      let res;
+      try {
+        res = await fetch(`${API_URL}/api/upload`, {
+          method: "POST",
+          body: form
+        });
+      } catch {
+        throw new Error(`Can't reach the backend at ${API_URL}. Start it with: cd backend && uvicorn server:app --reload --port 8000`);
+      }
+
+      if (!res.ok) {
+        const detail = await readErrorDetail(res, "Document upload failed.");
+        throw new Error(detail);
+      }
+
+      const data = await res.json();
+      if (!data.text || !data.text.trim()) {
+        throw new Error("Document uploaded, but no text was extracted.");
+      }
+
+      await generateFromText(data.text, selectedFile.name);
+    } catch (error) {
+      showNotice(error.message || "Document processing failed.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  setBusy(true);
-
-  try {
-    const form = new FormData();
-    form.append("file", selectedFile);
-
-    const res = await fetch(`${API_URL}/api/upload`, {
-      method: "POST",
-      body: form
-    });
-
-    if (!res.ok) {
-      throw new Error("Upload endpoint unavailable");
-    }
-
-    const data = await res.json();
-
-    console.log("Upload response keys:", Object.keys(data));
-    console.log("Extracted text length:", data.text?.length ?? 0);
-
-    if (!data.text || !data.text.trim()) {
-      throw new Error("PDF uploaded, but no text was extracted.");
-    }
-
-    await generateFromText(data.text, selectedFile.name);
-
-  } catch (error) {
-    console.error("File processing error:", error);
-    showNotice(error.message || "Document processing failed.");
-
-  } finally {
-    setBusy(false);
-  }
-}
-
-
-  function sendChat() {
+  async function sendChat() {
     const question = chatInput.trim();
-    if (!question) return;
-    const next = [...messages, { role: "user", text: question }];
-    setMessages(next);
+    if (!question || chatBusy) return;
+    setMessages(prev => [...prev, { role: "user", text: question }]);
     setChatInput("");
-    const answer = materialText
-      ? "I can help explain that using the material you provided. For a grounded AI answer, connect the backend and Gemini API key. In the meantime, try asking about a specific definition, formula, or section."
-      : "Please upload or process study material first. Then I can answer questions based on that content once the AI backend is connected.";
-    window.setTimeout(() => setMessages(m => [...m, { role: "assistant", text: answer }]), 450);
+    setChatBusy(true);
+    const context = materialText.trim() || notesToContext(notes);
+    try {
+      let res;
+      try {
+        res = await fetch(`${API_URL}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, context })
+        });
+      } catch {
+        throw new Error(`Can't reach the backend at ${API_URL}. Start the FastAPI server to enable AI Study Chat.`);
+      }
+      if (!res.ok) {
+        const detail = await readErrorDetail(res, "AI Study Chat could not answer right now.");
+        throw new Error(detail);
+      }
+      const data = await res.json();
+      setMessages(prev => [...prev, { role: "assistant", text: data.answer || "I could not generate an answer." }]);
+    } catch (err) {
+      setMessages(prev => [...prev, { role: "assistant", text: err.message || "Unable to get an AI response right now." }]);
+    } finally {
+      setChatBusy(false);
+    }
   }
 
   function submitQuiz() {
@@ -225,9 +277,21 @@ async function processFile() {
   }
 
   function nextQuestion() {
-    setQuestionIndex(i => (i + 1) % 10);
+    if (questionIndex + 1 >= totalQuestions) {
+      setQuizFinished(true);
+      return;
+    }
+    setQuestionIndex(i => i + 1);
     setSelectedAnswer(null);
     setQuizSubmitted(false);
+  }
+
+  function restartQuiz() {
+    setQuestionIndex(0);
+    setQuizScore(0);
+    setSelectedAnswer(null);
+    setQuizSubmitted(false);
+    setQuizFinished(false);
   }
 
   const pageTitle = {
@@ -321,7 +385,7 @@ async function processFile() {
 
         {screen === "notes" && (
           <section className="content">
-            <div className="page-title-row"><div><div className="eyebrow">YOUR LEARNING SUMMARY</div><h1>Smart Notes</h1><p>Structured, easy-to-understand notes from your material.</p></div><div className="row-actions"><span className="example-tag">EXAMPLE / DEMO</span><button className="secondary-btn" onClick={() => window.print()}><Download size={16}/> Download</button><button className="primary-btn" onClick={() => setScreen("flashcards")}>Make Flashcards <ArrowRight size={16}/></button></div></div>
+            <div className="page-title-row"><div><div className="eyebrow">YOUR LEARNING SUMMARY</div><h1>Smart Notes</h1><p>Structured, easy-to-understand notes from your material.</p></div><div className="row-actions"><span className="example-tag">{isDemoNotes ? "EXAMPLE / DEMO" : "AI GENERATED"}</span><button className="secondary-btn" onClick={() => window.print()}><Download size={16}/> Download</button><button className="primary-btn" onClick={() => setScreen("flashcards")}>Make Flashcards <ArrowRight size={16}/></button></div></div>
             <div className="notes-layout"><article className="panel notes-paper"><div className="notes-kicker">STUDYMATE AI • STUDY NOTES</div><h2>{notes.title}</h2>{notes.sections.map((s,i) => <div className="note-section" key={i}><h3>{s.heading}</h3><p className={s.heading.includes("Formula") ? "formula" : ""}>{s.body}</p>{s.detail && <p className="formula-detail">{s.detail}</p>}</div>)}<div className="notes-footer">Generated for learning and revision • Review formulas with your course material.</div></article><aside className="panel notes-aside"><div className="aside-illustration"><BookOpen size={58}/><Sparkles size={20}/></div><h3>Make learning stick</h3><p>Turn these notes into quick revision cards or test your understanding with a quiz.</p><button className="primary-btn full-btn" onClick={() => setScreen("flashcards")}>Make Flashcards <ArrowRight size={16}/></button><button className="secondary-btn full-btn" onClick={() => setScreen("quiz")}>Take a Quiz</button></aside></div>
           </section>
         )}
@@ -343,11 +407,21 @@ async function processFile() {
         {screen === "quiz" && (
           <section className="content narrow">
             <div className="page-intro"><div className="eyebrow">CHECK YOUR UNDERSTANDING</div><h1>Test your knowledge</h1><p>Choose the best answer for each question.</p></div>
-            <div className="quiz-meta"><strong>Question {questionIndex + 1} of 10</strong><div className="quiz-track"><i style={{width: `${progress}%`}}/></div><span>Score: {quizScore}</span></div>
-            <div className="panel quiz-panel"><h2>{currentQuestion.q}</h2><div className="answer-list">{currentQuestion.options.map((opt,i) => <button key={i} disabled={quizSubmitted} className={`answer-option ${selectedAnswer === i ? "chosen" : ""} ${quizSubmitted && i === currentQuestion.answer ? "correct" : ""} ${quizSubmitted && selectedAnswer === i && i !== currentQuestion.answer ? "incorrect" : ""}`} onClick={() => setSelectedAnswer(i)}><span className="option-letter">{String.fromCharCode(65+i)}</span>{opt}{quizSubmitted && i === currentQuestion.answer && <CheckCircle2 className="answer-check"/>}</button>)}</div>
-              {quizSubmitted && <div className={`explanation ${selectedAnswer === currentQuestion.answer ? "good" : "bad"}`}><strong>{selectedAnswer === currentQuestion.answer ? "Correct answer!" : "Not quite — here's why."}</strong><p>{currentQuestion.why}</p></div>}
-              <div className="quiz-bottom">{quizSubmitted ? <button className="primary-btn" onClick={nextQuestion}>Next Question <ArrowRight size={16}/></button> : <button className="primary-btn" onClick={submitQuiz}>Submit Answer</button>}</div>
-            </div>
+            {quizFinished ? (
+              <div className="panel quiz-panel">
+                <h2>Quiz complete!</h2>
+                <p>You scored <strong>{quizScore}</strong> out of <strong>{totalQuestions}</strong>.</p>
+                <div className="quiz-bottom"><button className="primary-btn" onClick={restartQuiz}>Restart Quiz <ArrowRight size={16}/></button></div>
+              </div>
+            ) : (
+              <>
+                <div className="quiz-meta"><strong>Question {questionIndex + 1} of {totalQuestions}</strong><div className="quiz-track"><i style={{width: `${progress}%`}}/></div><span>Score: {quizScore}</span></div>
+                <div className="panel quiz-panel"><h2>{currentQuestion.q}</h2><div className="answer-list">{currentQuestion.options.map((opt,i) => <button key={i} disabled={quizSubmitted} className={`answer-option ${selectedAnswer === i ? "chosen" : ""} ${quizSubmitted && i === currentQuestion.answer ? "correct" : ""} ${quizSubmitted && selectedAnswer === i && i !== currentQuestion.answer ? "incorrect" : ""}`} onClick={() => setSelectedAnswer(i)}><span className="option-letter">{String.fromCharCode(65+i)}</span>{opt}{quizSubmitted && i === currentQuestion.answer && <CheckCircle2 className="answer-check"/>}</button>)}</div>
+                  {quizSubmitted && <div className={`explanation ${selectedAnswer === currentQuestion.answer ? "good" : "bad"}`}><strong>{selectedAnswer === currentQuestion.answer ? "Correct answer!" : "Not quite — here's why."}</strong><p>{currentQuestion.why}</p></div>}
+                  <div className="quiz-bottom">{quizSubmitted ? <button className="primary-btn" onClick={nextQuestion}>{questionIndex + 1 >= totalQuestions ? "Finish Quiz" : "Next Question"} <ArrowRight size={16}/></button> : <button className="primary-btn" onClick={submitQuiz}>Submit Answer</button>}</div>
+                </div>
+              </>
+            )}
           </section>
         )}
 
@@ -355,11 +429,11 @@ async function processFile() {
           <section className="content chat-content">
             <div className="page-intro"><div className="eyebrow">YOUR PERSONAL AI TUTOR</div><h1>AI Study Chat</h1><p>Ask questions based on your uploaded material.</p></div>
             <div className="panel chat-panel">
-              <div className="chat-header"><div className="bot-avatar"><Bot/></div><div><strong>StudyMate AI Assistant</strong><span><i/> Ready to help you learn</span></div><span className="context-chip">{materialName || "Sample study context"}</span></div>
+              <div className="chat-header"><div className="bot-avatar"><Bot/></div><div><strong>StudyMate AI Assistant</strong><span><i/> {chatBusy ? "Thinking…" : "Ready to help you learn"}</span></div><span className="context-chip">{materialName || "Sample study context"}</span></div>
               <div className="chat-messages">
                 {messages.map((m,i) => <div className={`message ${m.role}`} key={i}><div className="message-avatar">{m.role === "assistant" ? <Bot size={17}/> : <User size={17}/>}</div><div className="bubble"><small>{m.role === "assistant" ? "StudyMate AI" : "You"}</small><p>{m.text}</p></div></div>)}
               </div>
-              <form className="chat-compose" onSubmit={e => {e.preventDefault();sendChat();}}><input value={chatInput} onChange={e => setChatInput(e.target.value)} placeholder="Type your question here…"/><button className="primary-btn send-btn" aria-label="Send message"><Send size={18}/></button></form>
+              <form className="chat-compose" onSubmit={e => {e.preventDefault();sendChat();}}><input value={chatInput} onChange={e => setChatInput(e.target.value)} disabled={chatBusy} placeholder="Type your question here…"/><button className="primary-btn send-btn" disabled={chatBusy} aria-label="Send message">{chatBusy ? <LoaderCircle className="spin" size={18}/> : <Send size={18}/>}</button></form>
               <div className="chat-footnote">AI answers should be checked against your class notes and trusted learning resources.</div>
             </div>
           </section>

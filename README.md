@@ -62,7 +62,7 @@ Copy `backend/.env.example` to `backend/.env` and add your Gemini API key:
 
 ```env
 GEMINI_API_KEY=your_real_key_here
-GEMINI_MODEL=gemini-2.0-flash
+GEMINI_MODEL=gemini-3.5-flash
 ```
 
 Start the backend from the `backend` folder:
@@ -80,9 +80,23 @@ Backend health check: http://127.0.0.1:8000/api/health
 - This starter uses the YouTube Transcript API's basic transcript retrieval method. YouTube may restrict access or change availability.
 - PDF text extraction works for text-based PDFs. Scanned/image PDFs need OCR, not included here.
 - Legacy `.ppt` files are not supported by the backend parser; save them as `.pptx`.
-- The chat screen currently shows a demo response. The `/api/chat` endpoint is provided; connect it to the frontend to enable grounded Gemini chat.
-- Quiz screen currently demonstrates sample questions. The backend returns generated quiz data; wire it into the UI as a next enhancement.
 - The app has not been production security-reviewed. Add authentication, rate limiting, upload scanning, stricter CORS, and deployment secrets before public production use.
+
+## Run tests
+
+Backend unit & API tests:
+
+```bash
+cd backend
+pytest
+```
+
+Frontend build & unit checks:
+
+```bash
+npm test
+npm run build
+```
 
 ## Suggested hackathon next steps
 
