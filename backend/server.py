@@ -12,13 +12,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from pptx import Presentation
 from pydantic import BaseModel
-from youtube_transcript_api import YouTubeTranscriptApi
+from youtube_transcript_api import (
+    IpBlocked,
+    NoTranscriptFound,
+    RequestBlocked,
+    TranscriptsDisabled,
+    VideoUnavailable,
+    YouTubeTranscriptApi,
+)
 
 load_dotenv()
 app = FastAPI(title="StudyMate AI API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -101,18 +108,33 @@ async def upload_document(file: UploadFile = File(...)):
 
 @app.post("/api/youtube/transcript")
 def youtube_transcript(payload: YouTubeRequest):
-    match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", payload.url)
+    match = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", payload.url)
     if not match:
         raise HTTPException(status_code=400, detail="Could not identify a YouTube video ID.")
     video_id = match.group(1)
+    api = YouTubeTranscriptApi()
     try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id)
-        text = " ".join(item.get("text", "") for item in transcript)
-        if not text.strip():
-            raise ValueError("Transcript is empty.")
-        return {"title": "YouTube lecture", "transcript": text[:50000]}
+        transcript_list = api.list(video_id)
+        try:
+            transcript = transcript_list.find_transcript(["en", "en-US", "en-GB", "hi"])
+        except NoTranscriptFound:
+            # Fall back to any available caption track (manual or auto-generated).
+            transcript = next(iter(transcript_list))
+            if transcript.is_translatable and not transcript.language_code.startswith("en"):
+                transcript = transcript.translate("en")
+        fetched = transcript.fetch()
+        text = " ".join(snippet.text for snippet in fetched).replace("\n", " ")
+    except (TranscriptsDisabled, NoTranscriptFound, StopIteration):
+        raise HTTPException(status_code=422, detail="This video has no captions or transcript available. Try another video, or use Paste Text.")
+    except VideoUnavailable:
+        raise HTTPException(status_code=404, detail="This video is unavailable, private, or the link is wrong.")
+    except (RequestBlocked, IpBlocked):
+        raise HTTPException(status_code=429, detail="YouTube is blocking transcript requests from this network. Try again later or from another network.")
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Transcript unavailable for this video: {exc}")
+        raise HTTPException(status_code=422, detail=f"Could not fetch the transcript: {exc}")
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="The transcript for this video is empty.")
+    return {"title": "YouTube lecture", "transcript": text[:50000]}
 
 @app.post("/api/generate")
 def generate_material(payload: GenerateRequest):
