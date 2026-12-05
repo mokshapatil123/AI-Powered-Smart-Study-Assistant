@@ -127,16 +127,21 @@ function App() {
     }
     setBusy(true);
     try {
-      const res = await fetch(`${API_URL}/api/youtube/transcript`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: youtubeUrl.trim() })
-      });
-      if (!res.ok) throw new Error("Transcript service unavailable");
-      const data = await res.json();
+      let res;
+      try {
+        res = await fetch(`${API_URL}/api/youtube/transcript`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: youtubeUrl.trim() })
+        });
+      } catch {
+        throw new Error(`Can't reach the backend at ${API_URL}. Start it with: cd backend && uvicorn server:app --reload --port 8000`);
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not fetch the transcript for this video.");
       await generateFromText(data.transcript, data.title || "YouTube lecture");
-    } catch {
+    } catch (err) {
       setBusy(false);
-      showNotice("YouTube transcript processing needs the backend and an available transcript/caption. You can test the rest of the app with Paste Text or a document.");
+      showNotice(err.message || "Could not process this video. You can still use Paste Text or a document.");
     }
   }
 
